@@ -1,24 +1,33 @@
-// Seeded randomness (mulberry32). The same seed always yields the same
-// sequence, so the CPU's decisions and the scripted screenshot scenes replay
-// exactly, frame for frame.
+// Ember Clash — a tiny seeded random number generator (mulberry32) plus the
+// helpers the game uses. Everything that must be repeatable — the CPU brain,
+// particles, the screenshot poses — draws from an Rng created with a fixed
+// seed, so the same seed always plays the same match.
 
-/** A function that returns the next pseudo-random number in [0, 1). */
 export function makeRng(seed) {
-  let state = seed >>> 0;
-  return function next() {
-    state = (state + 0x6d2b79f5) | 0;
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  let a = seed >>> 0;
+  return {
+    next() {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    },
+    range(min, max) {
+      return min + this.next() * (max - min);
+    },
+    int(min, max) {
+      return Math.floor(this.range(min, max + 1));
+    },
+    pick(list) {
+      return list[Math.floor(this.next() * list.length)];
+    },
+    chance(p) {
+      return this.next() < p;
+    },
   };
 }
 
-/** A whole number between min and max, inclusive, drawn from a seeded rng. */
-export function intBetween(rng, min, max) {
-  return min + Math.floor(rng() * (max - min + 1));
-}
-
-/** One element of a list, chosen by a seeded rng. */
-export function pick(rng, list) {
-  return list[Math.floor(rng() * list.length)];
-}
+// A fixed-seed convenience RNG for cosmetic effects that never touch the
+// simulation, so the game stays fully deterministic.
+export const liveRng = makeRng(0xC10C4);

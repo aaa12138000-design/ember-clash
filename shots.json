@@ -1,1 +1,1 @@
-[{"name":"1-cover.jpg","query":"?shot=cover&seed=11"},{"name":"2-special.jpg","query":"?shot=special&seed=23"},{"name":"3-ko.jpg","query":"?shot=ko&seed=37"}]
+{"shots":[{"description":"Title screen with both mode cards","name":"title","url":"?shot=title"},{"description":"Mid-fight: Zephyr's kick landing on Ember, sparks flying","name":"fight","url":"?shot=fight"},{"description":"Winner screen: Zephyr takes the dojo 2-0","name":"win","url":"?shot=win"}]}

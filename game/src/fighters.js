@@ -1,303 +1,281 @@
-// One fighter: its body, its state machine and its moves.
-// A fighter is a point (x = centre, y = feet) plus a facing, a state and a
-// move clock. States: idle, walk, jump, attack, block, hit, blockstun, ko, win.
-// Attacks are data-driven from config.js: startup / active / recovery steps,
-// range, damage, hitstun, knockback and hitstop. The world resolves the
-// hitbox against the other fighter during the active frames.
-import { FIELD, FIGHTER, MOVES, FIGHTERS } from './config.js';
+// Ember Clash — the Fighter: one combatant's body, state machine and moves.
+// A fighter is a small state machine (idle, walk, jump, attack, block, hurt,
+// ko, win) driven by fixed-step updates. Attacks carry their own timing table
+// from config.js; the fighter only counts frames and reports its hitbox.
 
-export const STATE = {
-  IDLE: 'idle',
-  WALK: 'walk',
-  JUMP: 'jump',
-  ATTACK: 'attack',
-  BLOCK: 'block',
-  HIT: 'hit',
-  BLOCKSTUN: 'blockstun',
-  KO: 'ko',
-  WIN: 'win',
-};
-
-/** Layer a fighter's per-move overrides onto the shared move table. */
-function moveFor(def, kind) {
-  const base = MOVES[kind];
-  const over = def[kind] ?? {};
-  return { ...base, ...over };
-}
-
-/** Do two rectangles overlap? */
-export function rectsOverlap(a, b) {
-  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-}
+import { FIELD, MOVES, HITSTUN } from './config.js';
 
 export class Fighter {
-  /**
-   * @param {string} defId 'zephyr' | 'ember'
-   * @param {number} slot 0 = left fighter, 1 = right fighter
-   */
-  constructor(defId, slot) {
-    this.def = FIGHTERS[defId];
-    this.slot = slot;
-    this.roundsWon = 0;
-    this.reset(slot === 0 ? FIELD.width * 0.3 : FIELD.width * 0.7);
-  }
-
-  reset(x) {
+  constructor(def, x, facing) {
+    this.def = def;
+    this.name = def.name;
     this.x = x;
     this.y = FIELD.groundY;
     this.vx = 0;
     this.vy = 0;
-    this.facing = this.slot === 0 ? 1 : -1;
-    this.state = STATE.IDLE;
-    this.stateTime = 0; // steps spent in this state
-    this.move = null; // active move data, while attacking
-    this.moveHitDone = false; // this attack already landed once
-    this.health = FIGHTER.maxHealth;
+    this.facing = facing; // 1 faces right, -1 faces left
+    this.health = 100;
     this.meter = 0;
-    this.hitstun = 0;
-    this.blockstun = 0;
+    this.roundsWon = 0;
+    this.state = 'idle';
+    this.stateFrame = 0;
+    this.attack = null; // { kind, frame, hasHit }
+    this.blocking = false;
     this.onGround = true;
     this.walkPhase = 0;
+    this.koFall = 0; // 0 upright .. 1 flat on the ground
   }
 
   get width() {
-    return FIGHTER.width;
+    return this.def.width;
   }
 
   get height() {
-    return FIGHTER.height;
+    return this.def.height;
+  }
+
+  get busy() {
+    return this.state === 'attack' || this.state === 'hurt' || this.state === 'ko';
   }
 
   get alive() {
     return this.health > 0;
   }
 
-  get isBlocking() {
-    return this.state === STATE.BLOCK;
-  }
-
-  /** Can this fighter start a new action right now? */
-  get actionable() {
-    return this.state === STATE.IDLE || this.state === STATE.WALK || this.state === STATE.JUMP;
-  }
-
-  /** The hurtbox: a rectangle around the body, used by the opponent's hitbox. */
+  // The body box other fighters test their attacks against.
   hurtbox() {
-    const h = this.state === STATE.KO ? 46 : this.height;
-    const y = this.state === STATE.KO ? this.y - 46 : this.y - this.height;
-    return { x: this.x - this.width / 2, y, w: this.width, h };
+    const h = this.state === 'ko' ? this.height * 0.45 : this.height;
+    return {
+      x: this.x - this.width / 2,
+      y: this.y - h,
+      w: this.width,
+      h,
+    };
   }
 
-  /** The attack hitbox while a move is in its active frames, else null. */
+  // The striking box while an attack is in its active frames, or null.
   hitbox() {
-    if (this.state !== STATE.ATTACK || !this.move) return null;
-    const t = this.stateTime;
-    if (t < this.move.startup || t >= this.move.startup + this.move.active) return null;
-    const reach = this.move.range;
-    const x = this.facing === 1 ? this.x + this.width / 2 - 6 : this.x - this.width / 2 - reach + 6;
-    const y = this.y - this.height + 26;
-    return { x, y, w: reach, h: 84 };
+    if (this.state !== 'attack' || !this.attack) return null;
+    const move = MOVES[this.attack.kind];
+    const f = this.attack.frame;
+    if (f < move.startup || f >= move.startup + move.active) return null;
+    const reach = move.range;
+    const front = this.x + (this.facing * this.width) / 2;
+    return {
+      x: this.facing === 1 ? front : front - reach,
+      y: this.y - this.height * (this.attack.kind === 'kick' ? 0.55 : 0.72),
+      w: reach,
+      h: this.attack.kind === 'kick' ? 34 : 30,
+    };
   }
 
-  startMove(kind) {
-    this.move = moveFor(this.def, kind);
-    this.moveHitDone = false;
-    this.state = STATE.ATTACK;
-    this.stateTime = 0;
-    this.vx = 0;
-    // A special spends the whole meter.
+  startAttack(kind) {
+    if (this.busy || !this.onGround) return false;
+    if (kind === 'special' && this.meter < 100) return false;
     if (kind === 'special') this.meter = 0;
+    this.state = 'attack';
+    this.stateFrame = 0;
+    this.attack = { kind, frame: 0, hasHit: false };
+    return true;
   }
 
   startBlock() {
-    this.state = STATE.BLOCK;
-    this.stateTime = 0;
-    this.vx = 0;
+    if (this.busy || !this.onGround) return false;
+    this.state = 'block';
+    this.stateFrame = 0;
+    this.blocking = true;
+    return true;
   }
 
-  startJump() {
+  stopBlock() {
+    if (this.state === 'block') {
+      this.state = 'idle';
+      this.stateFrame = 0;
+    }
+    this.blocking = false;
+  }
+
+  jump() {
+    if (this.busy || !this.onGround) return false;
     this.vy = this.def.jumpVel;
     this.onGround = false;
-    this.state = STATE.JUMP;
-    this.stateTime = 0;
+    this.state = 'jump';
+    this.stateFrame = 0;
+    return true;
   }
 
-  /** Apply a hit. Returns 'hit' | 'blocked' | 'ko'. */
-  takeHit(move, attacker) {
-    if (this.state === STATE.KO) return 'hit';
-    // A block only counts when the defender faces the attacker.
-    const blocked = this.isBlocking && this.facing !== attacker.facing;
-    if (blocked) {
-      this.health = Math.max(0, this.health - move.chip);
-      this.state = STATE.BLOCKSTUN;
-      this.stateTime = 0;
-      this.blockstun = move.blockstun;
-      this.vx = attacker.facing * move.knockback * 0.45;
-      this.meter = Math.min(FIGHTER.maxMeter, this.meter + 4);
-      return this.health <= 0 ? 'ko' : 'blocked';
+  // Returns 'blocked' | 'hit' | 'ko' | null.
+  takeHit(move, attacker, sounds) {
+    if (this.state === 'ko') return null;
+    const blocking = this.state === 'block' && this.onGround && this.facing === -attacker.facing;
+    if (blocking) {
+      const chip = move.kind === 'punch' ? 1 : 2;
+      this.health = Math.max(0, this.health - chip);
+      this.stateFrame = 0;
+      this.state = 'block';
+      this.x += attacker.facing * 4;
+      if (sounds) sounds.block();
+      return 'blocked';
     }
     this.health = Math.max(0, this.health - move.damage);
-    this.meter = Math.min(FIGHTER.maxMeter, this.meter + 5);
-    this.state = STATE.HIT;
-    this.stateTime = 0;
-    this.hitstun = move.hitstun;
-    this.vx = attacker.facing * move.knockback;
+    this.meter = Math.min(100, this.meter + 10);
+    this.vx = attacker.facing * 6 * this.def.weight;
     if (this.health <= 0) {
-      this.state = STATE.KO;
-      this.vx = attacker.facing * 180;
+      this.state = 'ko';
+      this.stateFrame = 0;
+      this.attack = null;
       return 'ko';
     }
+    this.state = 'hurt';
+    this.stateFrame = 0;
+    this.attack = null;
+    this.hurtFrames = HITSTUN[move.kind] || 12;
     return 'hit';
   }
 
-  setWin() {
-    this.state = STATE.WIN;
-    this.stateTime = 0;
-    this.vx = 0;
-  }
+  // One fixed step of input. `input` carries the fighter's keys for this
+  // frame; `foe` is the other fighter (for facing). Returns sound cues.
+  step(input, foe) {
+    if (this.state === 'ko') {
+      this.koFall = Math.min(1, this.koFall + 0.06);
+      return {};
+    }
+    if (this.state === 'win') {
+      this.stateFrame++;
+      return {};
+    }
+    this.stateFrame++;
+    const cues = {};
 
-  /** Ground movement: idle or walk, reading attacks, jumps and blocks first. */
-  handleGround(intent, cues) {
-    if (intent.specialPressed && this.meter >= FIGHTER.maxMeter) {
-      this.startMove('special');
-      cues.push('special');
-      return;
-    }
-    if (intent.punchPressed) {
-      this.startMove('punch');
-      return;
-    }
-    if (intent.kickPressed) {
-      this.startMove('kick');
-      return;
-    }
-    if (intent.jumpPressed && this.onGround) {
-      this.startJump();
-      cues.push('jump');
-      return;
-    }
-    if (intent.block) {
-      this.startBlock();
-      return;
-    }
-    const dir = (intent.right ? 1 : 0) - (intent.left ? 1 : 0);
-    if (dir !== 0) {
-      this.state = STATE.WALK;
-      this.vx = dir * this.def.walkSpeed;
-      this.walkPhase += 0.22;
-    } else {
-      this.state = STATE.IDLE;
-      this.vx = 0;
-    }
-  }
-
-  /** In the air: air control, and air attacks use the same moves. */
-  handleAir(intent) {
-    if (intent.punchPressed || intent.kickPressed) {
-      const kind = intent.kickPressed ? 'kick' : 'punch';
-      this.startMove(kind);
-      return;
-    }
-    const dir = (intent.right ? 1 : 0) - (intent.left ? 1 : 0);
-    this.vx = dir * this.def.walkSpeed * 0.85;
-  }
-
-  /** Mid-attack: Zephyr's special dashes forward during its startup. */
-  handleAttack() {
-    const total = this.move.startup + this.move.active + this.move.recovery;
-    if (this.move.name === 'special' && this.def.id === 'zephyr' && this.stateTime <= this.move.startup) {
-      this.vx = this.facing * 720;
-    }
-    if (this.stateTime >= total) {
-      this.move = null;
-      this.state = this.onGround ? STATE.IDLE : STATE.JUMP;
-      this.stateTime = 0;
-      this.vx = 0;
-    }
-  }
-
-  /** Holding block: release the key to drop the guard. */
-  handleBlock(intent) {
-    if (!intent.block) {
-      this.state = STATE.IDLE;
-      this.stateTime = 0;
-    }
-  }
-
-  /** A timed stun state: count it down, then go idle. */
-  handleStun(limit) {
-    if (this.stateTime >= limit) {
-      this.state = STATE.IDLE;
-      this.stateTime = 0;
-      this.vx = 0;
-    }
-  }
-
-  /** Gravity, landing, ground friction and the final position update. */
-  applyPhysics() {
-    if (!this.onGround || this.state === STATE.JUMP) {
-      this.vy += FIGHTER.gravity * (1 / 60);
-      this.y += this.vy * (1 / 60);
-      if (this.y >= FIELD.groundY) {
-        this.y = FIELD.groundY;
-        this.vy = 0;
-        this.onGround = true;
-        if (this.state === STATE.JUMP) {
-          this.state = STATE.IDLE;
-          this.stateTime = 0;
-        }
-      }
-    }
-    if (this.onGround && this.state !== STATE.WALK) {
-      this.vx *= 0.82;
-      if (Math.abs(this.vx) < 8) this.vx = 0;
-    }
-    this.x += this.vx * (1 / 60);
-  }
-
-  /**
-   * One fixed step of the fighter's own state machine.
-   * `intent` is the player's (or AI's) wishes this step; `foe` is the other
-   * fighter, used only to decide which way to face. Returns sound cues the
-   * world should play.
-   */
-  step(intent, foe) {
-    const cues = [];
-    this.stateTime += 1;
-
-    // Face the opponent whenever free to act.
-    if (this.actionable || this.state === STATE.IDLE || this.state === STATE.WALK) {
+    // Facing always follows the opponent while standing.
+    if (this.onGround && this.state !== 'attack' && this.state !== 'hurt') {
       this.facing = foe.x >= this.x ? 1 : -1;
     }
 
-    switch (this.state) {
-      case STATE.IDLE:
-      case STATE.WALK:
-        this.handleGround(intent, cues);
-        break;
-      case STATE.JUMP:
-        this.handleAir(intent);
-        break;
-      case STATE.ATTACK:
-        this.handleAttack();
-        break;
-      case STATE.BLOCK:
-        this.handleBlock(intent);
-        break;
-      case STATE.HIT:
-        this.handleStun(this.hitstun);
-        break;
-      case STATE.BLOCKSTUN:
-        this.handleStun(this.blockstun);
-        break;
-      case STATE.KO:
-      case STATE.WIN:
-        break;
-      default:
-        break;
+    if (this.state === 'hurt') {
+      this.x += this.vx;
+      this.vx *= 0.8;
+      if (this.stateFrame >= (this.hurtFrames || 12)) {
+        this.state = 'idle';
+        this.stateFrame = 0;
+        this.vx = 0;
+      }
+      this.clampToStage();
+      return cues;
     }
 
-    this.applyPhysics();
+    if (this.state === 'attack' && this.attack) {
+      this.attack.frame++;
+      const move = MOVES[this.attack.kind];
+      // GALE RUSH lunges forward during its active frames.
+      if (this.attack.kind === 'special' && this.def.specialKind === 'dash') {
+        if (this.attack.frame >= move.startup && this.attack.frame < move.startup + move.active) {
+          this.x += this.facing * 9;
+        }
+      }
+      if (this.attack.frame >= move.startup + move.active + move.recover) {
+        this.state = 'idle';
+        this.stateFrame = 0;
+        this.attack = null;
+      }
+      this.clampToStage();
+      return cues;
+    }
+
+    // Blocking is held, not pressed: release returns to idle.
+    if (this.state === 'block') {
+      if (!input.block || !this.onGround) this.stopBlock();
+      this.clampToStage();
+      return cues;
+    }
+
+    // Grounded, free to act.
+    if (input.block && this.onGround) {
+      this.startBlock();
+      return cues;
+    }
+    if (input.special) {
+      if (this.startAttack('special')) cues.special = true;
+      return cues;
+    }
+    if (input.kick) {
+      if (this.startAttack('kick')) cues.attack = 'kick';
+      return cues;
+    }
+    if (input.punch) {
+      if (this.startAttack('punch')) cues.attack = 'punch';
+      return cues;
+    }
+    if (input.jump && this.onGround) {
+      if (this.jump()) cues.jump = true;
+    }
+
+    // Walk.
+    const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    if (dir !== 0 && this.onGround) {
+      this.x += dir * this.def.speed;
+      this.state = 'walk';
+      this.walkPhase += 0.22;
+    } else if (this.onGround) {
+      this.state = 'idle';
+    }
+
+    // Gravity and landing.
+    if (!this.onGround) {
+      this.vy += 0.85;
+      this.y += this.vy;
+      this.x += this.vx * 0.4;
+      if (this.y >= FIELD.groundY) {
+        this.y = FIELD.groundY;
+        this.vy = 0;
+        this.vx = 0;
+        this.onGround = true;
+        this.state = 'idle';
+        this.stateFrame = 0;
+        cues.land = true;
+      }
+    }
+    this.clampToStage();
     return cues;
+  }
+
+  clampToStage() {
+    if (this.x < FIELD.wallLeft + this.width / 2) this.x = FIELD.wallLeft + this.width / 2;
+    if (this.x > FIELD.wallRight - this.width / 2) this.x = FIELD.wallRight - this.width / 2;
+    // Fighters cannot pass through each other.
+    if (this._foe) {
+      const minGap = (this.width + this._foe.width) / 2 + 4;
+      const gap = this.x - this._foe.x;
+      if (Math.abs(gap) < minGap) {
+        this.x = this._foe.x + (gap >= 0 ? minGap : -minGap);
+      }
+    }
+  }
+
+  // The world sets this each step so clampToStage can keep bodies apart.
+  setFoe(foe) {
+    this._foe = foe;
+  }
+
+  reset(x, facing) {
+    this.x = x;
+    this.y = FIELD.groundY;
+    this.vx = 0;
+    this.vy = 0;
+    this.facing = facing;
+    this.health = 100;
+    this.meter = 0;
+    this.state = 'idle';
+    this.stateFrame = 0;
+    this.attack = null;
+    this.blocking = false;
+    this.onGround = true;
+    this.koFall = 0;
+  }
+
+  win() {
+    this.state = 'win';
+    this.stateFrame = 0;
+    this.attack = null;
   }
 }

@@ -1,99 +1,72 @@
-// Keyboard input for two players sharing one keyboard, plus the menu keys.
-// Player 1: A/D to move, W to jump, S to block, F punch, G kick, H special.
-// Player 2: arrow keys to move/jump/block, comma punch, period kick, slash special.
-// This module keeps the live key set and, once per step, turns it into a
-// per-player intent with edge detection (pressed-this-step) for the actions
-// that must fire exactly once per key press.
-
-/** Physical key codes for player 1, by action. */
-export const P1_KEYS = {
-  left: 'KeyA',
-  right: 'KeyD',
-  jump: 'KeyW',
-  block: 'KeyS',
-  punch: 'KeyF',
-  kick: 'KeyG',
-  special: 'KeyH',
-};
-
-/** Physical key codes for player 2, by action. */
-export const P2_KEYS = {
-  left: 'ArrowLeft',
-  right: 'ArrowRight',
-  jump: 'ArrowUp',
-  block: 'ArrowDown',
-  punch: 'Comma',
-  kick: 'Period',
-  special: 'Slash',
-};
-
-/** A fresh, empty intent: what one player wants on this step. */
-export function emptyIntent() {
-  return {
-    left: false,
-    right: false,
-    jump: false, // held down
-    jumpPressed: false, // edge: went down on this step
-    block: false,
-    punchPressed: false,
-    kickPressed: false,
-    specialPressed: false,
-  };
-}
+// Ember Clash — keyboard and mouse input with per-frame edge detection.
+// The game reads `down` for held keys (walk, block) and `pressed` for keys
+// that went down this frame (jump, attacks), so a tap never gets lost between
+// fixed steps and a held key never fires twice.
 
 export class Keyboard {
   constructor() {
     this.down = new Set();
-    this.pressed = new Set(); // codes that went down since the last step
-    this.onKeyDown = (event) => {
-      if (event.repeat) return;
-      if (!this.down.has(event.code)) this.pressed.add(event.code);
-      this.down.add(event.code);
-      // Arrows and space would scroll the page; the game owns them while it runs.
-      if (event.code.startsWith('Arrow') || event.code === 'Space') event.preventDefault();
+    this.pressed = new Set();
+    this.onKeyDown = (e) => {
+      if (e.repeat) return;
+      this.down.add(e.code);
+      this.pressed.add(e.code);
     };
-    this.onKeyUp = (event) => {
-      this.down.delete(event.code);
-    };
-    this.onBlur = () => {
-      this.down.clear();
-      this.pressed.clear();
-    };
-  }
-
-  attach() {
+    this.onKeyUp = (e) => this.down.delete(e.code);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
-    window.addEventListener('blur', this.onBlur);
   }
 
-  detach() {
-    window.removeEventListener('keydown', this.onKeyDown);
-    window.removeEventListener('keyup', this.onKeyUp);
-    window.removeEventListener('blur', this.onBlur);
+  held(code) {
+    return this.down.has(code);
   }
 
-  /** One player's intent for this step, from the live keys. */
-  intent(keys) {
-    const out = emptyIntent();
-    out.left = this.down.has(keys.left);
-    out.right = this.down.has(keys.right);
-    out.jump = this.down.has(keys.jump);
-    out.jumpPressed = this.pressed.has(keys.jump);
-    out.block = this.down.has(keys.block);
-    out.punchPressed = this.pressed.has(keys.punch);
-    out.kickPressed = this.pressed.has(keys.kick);
-    out.specialPressed = this.pressed.has(keys.special);
-    return out;
+  hit(code) {
+    return this.pressed.has(code);
   }
 
-  /** True when any key went down on this step (for menu navigation). */
-  anyPressed() {
-    return this.pressed.size > 0;
-  }
-
-  /** Clear the edge set once a step has consumed it. */
+  // Call once at the end of each fixed step: edges live for exactly one step.
   endStep() {
     this.pressed.clear();
+  }
+
+  // The browser's own key handling must not scroll the page mid-match.
+  static preventScroll(e) {
+    const keys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
+    if (keys.includes(e.code)) e.preventDefault();
+  }
+}
+
+// Mouse position in canvas pixels, plus clicks that happened this frame.
+export class Mouse {
+  constructor(canvas) {
+    this.x = 0;
+    this.y = 0;
+    this.clicked = false;
+    this.clickX = 0;
+    this.clickY = 0;
+    canvas.addEventListener('pointermove', (e) => {
+      const r = canvas.getBoundingClientRect();
+      this.x = ((e.clientX - r.left) / r.width) * canvas.width;
+      this.y = ((e.clientY - r.top) / r.height) * canvas.height;
+    });
+    canvas.addEventListener('pointerdown', (e) => {
+      const r = canvas.getBoundingClientRect();
+      this.clickX = ((e.clientX - r.left) / r.width) * canvas.width;
+      this.clickY = ((e.clientY - r.top) / r.height) * canvas.height;
+      this.clicked = true;
+    });
+  }
+
+  // True once when a click lands inside the rectangle; consumes the click.
+  takeClick(x, y, w, h) {
+    if (!this.clicked) return false;
+    const inside = this.clickX >= x && this.clickX <= x + w && this.clickY >= y && this.clickY <= y + h;
+    if (inside) this.clicked = false;
+    return inside;
+  }
+
+  endStep() {
+    this.clicked = false;
   }
 }
