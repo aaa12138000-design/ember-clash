@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ember Clash — a two-player fighting game</title>
+<style>
+  /* The canvas fills the window; the page itself is just a dark frame. */
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #14101f; }
+  #game { position: fixed; inset: 0; margin: auto; display: block; touch-action: none; background: #1a1440; }
+  /* Read aloud, never shown: the status line screen readers announce. */
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Ember Clash, a two-player fighting game. Zephyr versus Ember. Player 1 uses A D W S F G H, player 2 uses the arrow keys with comma, period and slash."></canvas>
+<p id="status" role="status" aria-live="polite"></p>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
